@@ -164,6 +164,14 @@ class _GameViewState extends ConsumerState<GameView>
           clearedLines: next.lastClearedLines,
           combo: next.comboCount,
         );
+      } else if (next.isAllClear && !(prev?.isAllClear ?? false)) {
+        HapticFeedback.heavyImpact();
+        _shakeController.shake();
+        _calloutKey.currentState?.triggerCallout(
+          clearedLines: next.lastClearedLines,
+          combo: next.comboCount,
+          isAllClear: true,
+        );
       }
     });
 
@@ -246,11 +254,6 @@ class _GameViewState extends ConsumerState<GameView>
                 ],
               ),
               ComboCalloutOverlay(key: _calloutKey),
-              FloatingScoreOverlay(
-                lastScore: state.lastMoveScore,
-                combo: state.comboCount,
-                clearedLines: state.lastClearedLines,
-              ),
               ConfettiExplosion(trigger: state.isComplete),
             ],
           ),
@@ -322,18 +325,37 @@ class _GameViewState extends ConsumerState<GameView>
 
     final boardStack = Stack(
       children: [
-        Container(
-                          key: _boardKey,
-                          decoration: BoxDecoration(
-                            color: AppColors.surface,
-                            borderRadius: BorderRadius.circular(16),
-                            border: Border.all(
-                              color: Colors.white12,
-                              width: 1.0,
-                            ),
-                          ),
-                          padding: const EdgeInsets.all(8),
-                          child: GridView.builder(
+        AnimatedBuilder(
+          animation: _pulseController,
+          builder: (context, child) {
+            final hasStreak = state.comboCount >= 2;
+            final glowAlpha = hasStreak ? (0.25 + 0.25 * _pulseController.value) : 0.0;
+            return Container(
+              key: _boardKey,
+              decoration: BoxDecoration(
+                color: AppColors.surface,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: hasStreak
+                      ? const Color(0xFFFF9F1C).withValues(alpha: 0.6 + 0.4 * _pulseController.value)
+                      : Colors.white12,
+                  width: hasStreak ? 2.0 : 1.0,
+                ),
+                boxShadow: hasStreak
+                    ? [
+                        BoxShadow(
+                          color: const Color(0xFFFF9F1C).withValues(alpha: glowAlpha),
+                          blurRadius: 14 + 8 * _pulseController.value,
+                          spreadRadius: 1 + 2 * _pulseController.value,
+                        ),
+                      ]
+                    : null,
+              ),
+              padding: const EdgeInsets.all(8),
+              child: child,
+            );
+          },
+          child: GridView.builder(
                             physics: const NeverScrollableScrollPhysics(),
                             gridDelegate:
                                 SliverGridDelegateWithFixedCrossAxisCount(
@@ -437,7 +459,7 @@ class _GameViewState extends ConsumerState<GameView>
                                 );
                               } else if (isPreviewCell) {
                                 final isInvalid = !isValidPlacement;
-                                return LayoutBuilder(
+                                cellWidget = LayoutBuilder(
                                   builder: (context, box) {
                                     final block = _buildGlossyBlock(
                                       isInvalid ? Colors.red : activeColor,
@@ -513,6 +535,34 @@ class _GameViewState extends ConsumerState<GameView>
                                 );
                               }
 
+                              if (isLineGlowing && (cellVal > 0 || isPreviewCell)) {
+                                cellWidget = AnimatedBuilder(
+                                  animation: _pulseController,
+                                  builder: (context, child) {
+                                    final pulse = 0.2 + 0.3 * _pulseController.value;
+                                    return Stack(
+                                      fit: StackFit.expand,
+                                      children: [
+                                        child!,
+                                        IgnorePointer(
+                                          child: Container(
+                                            decoration: BoxDecoration(
+                                              color: Colors.white.withValues(alpha: pulse),
+                                              borderRadius: BorderRadius.circular(4),
+                                              border: Border.all(
+                                                color: AppColors.primary.withValues(alpha: 0.6 + 0.4 * _pulseController.value),
+                                                width: 1.5,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    );
+                                  },
+                                  child: cellWidget,
+                                );
+                              }
+
                               return MouseRegion(
                                 onEnter: (_) {
                                   if (_selectedPieceIndex != null) {
@@ -573,6 +623,15 @@ class _GameViewState extends ConsumerState<GameView>
                         ),
         ShatterParticleOverlay(
           key: _shatterKey,
+          gridSize: level.gridSize,
+        ),
+        FloatingScoreOverlay(
+          score: state.score,
+          lastScore: state.lastMoveScore,
+          combo: state.comboCount,
+          clearedLines: state.lastClearedLines,
+          dropRow: state.lastDropRow,
+          dropCol: state.lastDropCol,
           gridSize: level.gridSize,
         ),
       ],
@@ -1590,7 +1649,13 @@ class _ComboCalloutOverlayState extends State<ComboCalloutOverlay>
     );
   }
 
-  void triggerCallout({required int clearedLines, required int combo}) {
+  void triggerCallout({required int clearedLines, required int combo, bool isAllClear = false}) {
+    if (isAllClear) {
+      _title = 'ALL CLEAR!! 🌟';
+      _color = const Color(0xFFFFD166);
+      _controller.forward(from: 0.0);
+      return;
+    }
     if (clearedLines <= 0) return;
 
     if (clearedLines >= 4) {
@@ -1796,15 +1861,23 @@ class _ConfettiExplosionState extends State<ConfettiExplosion>
 }
 
 class FloatingScoreOverlay extends StatefulWidget {
+  final int score;
   final int lastScore;
   final int combo;
   final int clearedLines;
+  final double? dropRow;
+  final double? dropCol;
+  final int gridSize;
 
   const FloatingScoreOverlay({
     super.key,
+    required this.score,
     required this.lastScore,
     required this.combo,
     required this.clearedLines,
+    this.dropRow,
+    this.dropCol,
+    this.gridSize = 8,
   });
 
   @override
@@ -1851,7 +1924,7 @@ class _FloatingScoreOverlayState extends State<FloatingScoreOverlay>
   @override
   void didUpdateWidget(FloatingScoreOverlay oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.lastScore > 0 && widget.lastScore != oldWidget.lastScore) {
+    if (widget.lastScore > 0 && widget.score != oldWidget.score) {
       _controller.forward(from: 0.0);
     }
   }
@@ -1873,16 +1946,19 @@ class _FloatingScoreOverlayState extends State<FloatingScoreOverlay>
           return const SizedBox.shrink();
         }
 
-        return Positioned(
-          top: MediaQuery.of(context).size.height * 0.35 + _translateY.value,
-          left: 0,
-          right: 0,
-          child: Center(
-            child: Opacity(
-              opacity: _opacity.value,
-              child: Transform.scale(
-                scale: _scale.value,
-                child: Column(
+        final ax = (((widget.dropCol ?? widget.gridSize / 2) / widget.gridSize) * 2 - 1).clamp(-0.75, 0.75);
+        final ay = (((widget.dropRow ?? widget.gridSize / 2) / widget.gridSize) * 2 - 1).clamp(-0.75, 0.75);
+
+        return IgnorePointer(
+          child: Align(
+            alignment: Alignment(ax, ay),
+            child: Transform.translate(
+              offset: Offset(0, _translateY.value * 0.45),
+              child: Opacity(
+                opacity: _opacity.value,
+                child: Transform.scale(
+                  scale: _scale.value,
+                  child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     FittedBox(
@@ -1937,6 +2013,7 @@ class _FloatingScoreOverlayState extends State<FloatingScoreOverlay>
                 ),
               ),
             ),
+          ),
           ),
         );
       },

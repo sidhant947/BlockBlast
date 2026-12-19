@@ -26,6 +26,9 @@ class GameViewModelState {
 
   final int lastClearedLines;
   final int lastMoveScore;
+  final double? lastDropRow;
+  final double? lastDropCol;
+  final bool isAllClear;
 
   final Set<int> clearingRows;
   final Set<int> clearingCols;
@@ -50,6 +53,9 @@ class GameViewModelState {
     this.error,
     this.lastClearedLines = 0,
     this.lastMoveScore = 0,
+    this.lastDropRow,
+    this.lastDropCol,
+    this.isAllClear = false,
     this.clearingRows = const {},
     this.clearingCols = const {},
     this.isAnimating = false,
@@ -75,6 +81,9 @@ class GameViewModelState {
     String? error,
     int? lastClearedLines,
     int? lastMoveScore,
+    double? lastDropRow,
+    double? lastDropCol,
+    bool? isAllClear,
     Set<int>? clearingRows,
     Set<int>? clearingCols,
     bool? isAnimating,
@@ -99,6 +108,9 @@ class GameViewModelState {
       error: error,
       lastClearedLines: lastClearedLines ?? this.lastClearedLines,
       lastMoveScore: lastMoveScore ?? this.lastMoveScore,
+      lastDropRow: lastDropRow ?? this.lastDropRow,
+      lastDropCol: lastDropCol ?? this.lastDropCol,
+      isAllClear: isAllClear ?? this.isAllClear,
       clearingRows: clearingRows ?? this.clearingRows,
       clearingCols: clearingCols ?? this.clearingCols,
       isAnimating: isAnimating ?? this.isAnimating,
@@ -117,7 +129,7 @@ class GameViewModel extends StateNotifier<GameViewModelState> {
   final ProgressRepository progressRepository;
   final LevelGenerator levelGenerator;
 
-  GameViewModelState? _previousState;
+  final List<GameViewModelState> _previousStates = [];
   Timer? _clearTimer;
   Timer? _animTimer;
 
@@ -167,7 +179,7 @@ class GameViewModel extends StateNotifier<GameViewModelState> {
     final pieces = _generateSolvable3Pieces(board);
     final colors = _generate3Colors();
 
-    _previousState = null;
+    _previousStates.clear();
     _clearTimer?.cancel();
     _animTimer?.cancel();
 
@@ -234,7 +246,10 @@ class GameViewModel extends StateNotifier<GameViewModelState> {
       return false;
     }
 
-    _previousState = state;
+    _previousStates.add(state);
+    if (_previousStates.length > 2) {
+      _previousStates.removeAt(0);
+    }
 
     final newBoard = List.generate(
       state.board.length,
@@ -269,6 +284,8 @@ class GameViewModel extends StateNotifier<GameViewModelState> {
     final comboBonus = currentCombo * 50;
     final moveScore = placedBlocks * 10 + linePoints + comboBonus;
     final newScore = state.score + moveScore;
+    final dropRow = startRow + piece.rows / 2;
+    final dropCol = startCol + piece.cols / 2;
 
     final newPieces = List<BlockShape?>.from(state.availablePieces);
     newPieces[pieceIndex] = null;
@@ -293,6 +310,9 @@ class GameViewModel extends StateNotifier<GameViewModelState> {
         isGameOver: false,
         lastClearedLines: clearedLines,
         lastMoveScore: moveScore,
+        lastDropRow: dropRow,
+        lastDropCol: dropCol,
+        isAllClear: false,
         clearingRows: completedRows.toSet(),
         clearingCols: completedCols.toSet(),
         isAnimating: true,
@@ -346,7 +366,9 @@ class GameViewModel extends StateNotifier<GameViewModelState> {
           }
         }
 
-        final finalScore = newScore + extraGemBonus;
+        final isAllClear = clearedBoard.every((row) => row.every((cell) => cell == 0));
+        final allClearBonus = isAllClear ? 500 : 0;
+        final finalScore = newScore + extraGemBonus + allClearBonus;
         final finalHighest = finalScore > intermediateHighest ? finalScore : intermediateHighest;
         if (state.isRandomMode && finalHighest > intermediateHighest) {
           progressRepository.saveEndlessHighScore(finalHighest);
@@ -375,6 +397,7 @@ class GameViewModel extends StateNotifier<GameViewModelState> {
           remainingGems: remGems,
           isComplete: isComplete,
           isGameOver: isGameOver,
+          isAllClear: isAllClear,
           lastClearedLines: 0,
           clearingRows: const {},
           clearingCols: const {},
@@ -417,6 +440,9 @@ class GameViewModel extends StateNotifier<GameViewModelState> {
         isGameOver: isGameOver,
         lastClearedLines: clearedLines,
         lastMoveScore: moveScore,
+        lastDropRow: dropRow,
+        lastDropCol: dropCol,
+        isAllClear: false,
         isAnimating: true,
         canUndo: true,
       );
@@ -430,20 +456,22 @@ class GameViewModel extends StateNotifier<GameViewModelState> {
   }
 
   void undoLastMove() {
-    if (_previousState == null) return;
+    if (_previousStates.isEmpty) return;
     _clearTimer?.cancel();
     _animTimer?.cancel();
-    state = _previousState!.copyWith(
+    final targetState = _previousStates.first;
+    _previousStates.clear();
+    state = targetState.copyWith(
       isAnimating: false,
       clearingRows: const {},
       clearingCols: const {},
       lastClearedLines: 0,
       lastMoveScore: 0,
+      isAllClear: false,
       isGameOver: false,
       isComplete: false,
       canUndo: false,
     );
-    _previousState = null;
   }
 
   @override
